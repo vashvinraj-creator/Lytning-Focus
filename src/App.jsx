@@ -2,12 +2,6 @@ import { supabase } from "./supabaseClient";
 import React, { useState, useEffect, useRef, useCallback, createContext, useContext } from "react";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
-// Both ship a harmless web fallback (Browser.open just does window.open,
-// App's listeners simply never fire), so importing them unconditionally is
-// safe for the website build too — the native-only code paths below are
-// the ones that actually use them.
-import { Browser } from "@capacitor/browser";
-import { App as CapacitorApp } from "@capacitor/app";
 
 // Lets anyone browse the app's tabs and UI without signing in first — but
 // the moment they try to actually DO something (create a task, start a
@@ -276,39 +270,12 @@ function getThemeImageFilter() {
   }
 }
 
-// On Android, the status bar (the "safe area" strip with the clock/battery
-// icons) is a separate native layer — it doesn't pick up CSS at all, so
-// without this it stays whatever default color Android chose and clashes
-// with whichever theme the person picked. This pushes the theme's actual
-// --bg color up to it, and flips the icon color (light-on-dark vs
-// dark-on-light) so they stay readable against it either way. No-ops
-// instantly and silently on the website, where there's no such thing.
-function syncNativeStatusBar(bgHex) {
-  const StatusBarPlugin = typeof window !== "undefined" ? window.Capacitor?.Plugins?.StatusBar : null;
-  if (!StatusBarPlugin || !bgHex) return;
-  try {
-    const hex = bgHex.replace("#", "");
-    if (hex.length !== 6) return;
-    const r = parseInt(hex.slice(0, 2), 16);
-    const g = parseInt(hex.slice(2, 4), 16);
-    const b = parseInt(hex.slice(4, 6), 16);
-    const isLight = (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5;
-    StatusBarPlugin.setBackgroundColor({ color: bgHex }).catch(() => {});
-    // Icon color is the OPPOSITE of the background: a light bg needs dark
-    // icons to stay visible, a dark bg needs light icons.
-    StatusBarPlugin.setStyle({ style: isLight ? "DARK" : "LIGHT" }).catch(() => {});
-  } catch {
-    // Theme switching should never break over a cosmetic status-bar color.
-  }
-}
-
 function applyTheme(themeKey) {
   const found = THEMES.find((t) => t.key === themeKey);
   const vars = found ? found.vars : DARK_THEME;
   Object.entries(vars).forEach(([key, value]) => {
     document.documentElement.style.setProperty(key, value);
   });
-  syncNativeStatusBar(vars["--bg"]);
 }
 
 // Builds a full dark-mode variant from just the handful of colors that
@@ -950,6 +917,19 @@ function Landing({ onStart, user, onOpenAuth, onLogout }) {
           </GlowCard>
         </section>
       </main>
+      <footer className="border-t border-[var(--border)] mt-4">
+        <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row gap-4 sm:items-center sm:justify-between text-sm text-[var(--text-secondary)]">
+          <div>&copy; 2026 Lytning Focus</div>
+          <nav className="flex flex-wrap gap-x-5 gap-y-2">
+            <a href="/about.html" className="hover:text-[var(--text-primary)]">About</a>
+            <a href="/blog.html" className="hover:text-[var(--text-primary)]">Blog</a>
+            <a href="/contact.html" className="hover:text-[var(--text-primary)]">Contact</a>
+            <a href="/privacy.html" className="hover:text-[var(--text-primary)]">Privacy</a>
+            <a href="/terms.html" className="hover:text-[var(--text-primary)]">Terms</a>
+            <a href="/refund.html" className="hover:text-[var(--text-primary)]">Refunds</a>
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }
@@ -1019,84 +999,6 @@ function AuthScreen({ mode, setMode, onAuth, onBack, embedded }) {
   const handleGoogleAuth = async () => {
     setError("");
     setGoogleLoading(true);
-
-    const native = typeof window !== "undefined" && window.Capacitor?.isNativePlatform?.();
-
-    if (native) {
-      // On Android, Google refuses to sign in inside a plain in-app webview —
-      // it has to open in the system browser (a Chrome Custom Tab). The part
-      // that was missing: redirectTo pointed at https://lytningfocus.com, a
-      // normal web address, so after signing in Chrome just loaded that page
-      // instead of handing control back to the app. Pointing it at our own
-      // URL scheme instead (lytningfocus://login-callback) makes Android
-      // route that redirect back into this app, where appUrlOpen catches it.
-      const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: "lytningfocus://login-callback",
-          queryParams: { prompt: "select_account" },
-          skipBrowserRedirect: true,
-        },
-      });
-      if (oauthError || !data?.url) {
-        setGoogleLoading(false);
-        setError(oauthError?.message || "Couldn't start Google sign-in.");
-        return;
-      }
-
-      let handled = false;
-      const sub = await CapacitorApp.addListener("appUrlOpen", async ({ url }) => {
-        if (handled || !url || !url.startsWith("lytningfocus://")) return;
-        handled = true;
-        sub.remove();
-        try { await Browser.close(); } catch {}
-
-        let parsed;
-        try { parsed = new URL(url); } catch { parsed = null; }
-
-        // PKCE flow: Supabase sends back ?code=... to exchange for a session.
-        const code = parsed?.searchParams?.get("code") || null;
-
-        // Implicit flow: Supabase sends back #access_token=...&refresh_token=...
-        // directly instead of a code — the fragment isn't a query string, so
-        // it has to be parsed by hand.
-        let accessToken = null, refreshToken = null;
-        if (!code && parsed?.hash) {
-          const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
-          accessToken = hashParams.get("access_token");
-          refreshToken = hashParams.get("refresh_token");
-        }
-
-        const errorDescription = parsed?.searchParams?.get("error_description")
-          || (parsed?.hash ? new URLSearchParams(parsed.hash.replace(/^#/, "")).get("error_description") : null);
-
-        if (code) {
-          const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
-          if (exchangeError) {
-            setGoogleLoading(false);
-            setError(exchangeError.message);
-          }
-        } else if (accessToken && refreshToken) {
-          const { error: sessionError } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          if (sessionError) {
-            setGoogleLoading(false);
-            setError(sessionError.message);
-          }
-        } else {
-          setGoogleLoading(false);
-          setError(errorDescription || "Sign-in was cancelled or didn't complete.");
-        }
-        // On success the app's own auth-state listener elsewhere picks up
-        // the new session and moves on — nothing else to do here.
-      });
-
-      await Browser.open({ url: data.url });
-      return;
-    }
-
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
@@ -1965,7 +1867,7 @@ const DEFAULT_POMODORO = { focus: 25, short: 5, long: 15 };
      ADSENSE_CLIENT : your publisher id, e.g. "ca-pub-1234567890123456"
      ADSENSE_SLOTS  : the ad-unit id for each spot (AdSense -> Ads -> By ad unit)
    Ads only ever run for Free users and guests; Basic, Pro and Lifetime never load them. */
-const ADSENSE_CLIENT = "ca-pub-5978595549678449";
+const ADSENSE_CLIENT = ""; // in-app ads OFF (AdSense policy). Publisher ID: ca-pub-5978595549678449
 const ADSENSE_SLOTS = { tasks: "", stats: "" };
 
 function useAdSenseScript(enabled) {
@@ -14148,12 +14050,12 @@ function AppearancePage({ theme, onSelectTheme, error, onBack, goTo }) {
       )}
 
       <GlowCard glow>
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+        <div className="flex items-center justify-between mb-4">
           <p className="text-xs text-[var(--text-faint)]">Premium themes are locked, but you can preview any of them for {PREVIEW_DURATION} seconds.</p>
           {/* Sliding filter pill — width/position calculated from the highlight's
               OWN box (via transform), so it stays correctly aligned regardless
               of container padding, unlike a naive percentage-based left/width. */}
-          <div className="relative flex bg-[var(--surface-2)] rounded-lg p-1 w-full sm:w-[220px] shrink-0">
+          <div className="relative flex bg-[var(--surface-2)] rounded-lg p-1 w-[220px]">
             <div
               className="absolute top-1 bottom-1 left-1 rounded-md bg-[var(--accent)] transition-transform duration-200 ease-out"
               style={{ width: "calc((100% - 8px) / 3)", transform: `translateX(${activeIndex * 100}%)` }}
@@ -16373,23 +16275,6 @@ function Settings({ user, onLogout, theme, onSelectTheme, soundEnabled, onToggle
 
       <ShareCard />
 
-      {/* Only shown in the Android app — on the website, Premium already has
-          its own spot in the main sidebar, so this would just be a duplicate. */}
-      {isNativeApp() && (
-        <GlowCard>
-          <button onClick={() => goTo && goTo("pricing")} className="w-full flex items-center gap-3 text-left group">
-            <div className="h-11 w-11 rounded-xl shrink-0 bg-[rgb(var(--accent-rgb)/0.2)] flex items-center justify-center">
-              <Crown size={18} className="text-amber-400" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-[var(--text-primary)]">Premium</p>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">Plans, pricing, and what's included</p>
-            </div>
-            <ChevronRight size={16} className="text-[var(--text-faint)] group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-all shrink-0" />
-          </button>
-        </GlowCard>
-      )}
-
       <GlowCard className="relative overflow-hidden">
         <div className="flex items-start gap-3">
           <div className="h-11 w-11 rounded-xl bg-[rgb(var(--accent-rgb)/0.2)] flex items-center justify-center shrink-0">
@@ -16650,556 +16535,25 @@ function Settings({ user, onLogout, theme, onSelectTheme, soundEnabled, onToggle
   );
 }
 
-// ─── Blocks (strict focus mode / app blocking) ──────────────────────────
-// Actually blocking another app can only happen inside the Android app,
-// through a native Capacitor plugin called "FocusBlocker" (not written yet
-// — this page is the web/control side). On the web, people can still set
-// everything up — which apps, time limits, strict mode, emergencies — and
-// it's ready the moment they open the Android app, where it syncs from
-// Supabase and starts enforcing.
-//
-// How blocking actually shows up: rather than drawing a popup over
-// Instagram (which needs fragile native overlay UI), the native service
-// detects the limit was hit and brings Lytning Focus itself to the front,
-// passing which app triggered it. This page then renders <BlockReachedScreen>
-// full-screen. Warnings at 10/5 minutes left are delivered as a plain
-// Android notification instead, since the person is still using the other
-// app at that point and shouldn't be yanked out of it just for a heads-up.
-const nativeBlocker = () => (typeof window !== "undefined" ? window.Capacitor?.Plugins?.FocusBlocker : null);
-const isNativeApp = () => (typeof window !== "undefined" ? !!window.Capacitor?.isNativePlatform?.() : false);
-
-const BLOCK_PERMISSIONS = [
-  { key: "usage", label: "Usage access", description: "Lets us see how long you've spent in each app today.", icon: BarChart3 },
-  { key: "overlay", label: "Display over other apps", description: "Needed to bring Lytning Focus back to the front the instant your time is up.", icon: Smartphone },
-  { key: "battery", label: "No battery restriction", description: "Stops Android from pausing the blocker in the background.", icon: Zap },
-  { key: "notifications", label: "Notifications", description: "So we can warn you 10 and 5 minutes before your limit.", icon: Bell },
-  { key: "accessibility", label: "Accessibility", description: "The only way Android lets an app detect app-switching in real time.", icon: Eye },
+const NAV = [
+  { key: "dashboard", label: "Dashboard", icon: Home },
+  { key: "focus", label: "Focus", icon: Timer },
+  { key: "tasks", label: "Tasks", icon: CheckSquare },
+  { key: "stats", label: "Statistics", icon: BarChart3 },
+  { key: "growth", label: "Growth", icon: Flame },
+  { key: "events", label: "Events", icon: Calendar, requiredTier: "basic" },
+  { key: "habits", label: "Habit Tracker", icon: Layers, requiredTier: "premium" },
+  { key: "insights", label: "Insights", icon: TrendingUp, requiredTier: "premium" },
+  { key: "groups", label: "Groups", icon: Users },
+  { key: "leaderboard", label: "Leaderboard", icon: Trophy },
+  { key: "achievements", label: "Achievements", icon: Trophy },
+  { key: "profile", label: "Profile", icon: User },
+  { key: "friends", label: "Friends", icon: Users },
+  { key: "pricing", label: "Premium", icon: Crown },
+  { key: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
-// First-of-the-day extension sizes when a limit is hit without strict mode:
-// 30, then 20, then 10, then 10 forever after.
-function nextExtensionMinutes(extensionsUsedToday) {
-  if (extensionsUsedToday === 0) return 30;
-  if (extensionsUsedToday === 1) return 20;
-  return 10;
-}
-
-function MiniToggle({ checked, onChange, disabled }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={
-        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 " +
-        (checked ? "bg-[var(--accent)]" : "bg-[var(--surface-3)]")
-      }
-    >
-      <span className={"inline-block h-4 w-4 transform rounded-full bg-white transition-transform " + (checked ? "translate-x-6" : "translate-x-1")} />
-    </button>
-  );
-}
-
-function BlocksPermissionGate({ onAllGranted }) {
-  const [status, setStatus] = useState(() => Object.fromEntries(BLOCK_PERMISSIONS.map((p) => [p.key, false])));
-  const [checking, setChecking] = useState(false);
-
-  const refresh = useCallback(async () => {
-    const plugin = nativeBlocker();
-    if (!plugin) return;
-    setChecking(true);
-    try {
-      const res = await plugin.checkPermissions();
-      setStatus((s) => ({ ...s, ...res }));
-    } catch {
-      // Plugin not wired up yet on this build — leave status as-is.
-    }
-    setChecking(false);
-  }, []);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  const allGranted = BLOCK_PERMISSIONS.every((p) => status[p.key]);
-  useEffect(() => {
-    if (allGranted) onAllGranted && onAllGranted();
-  }, [allGranted, onAllGranted]);
-
-  async function grant(key) {
-    const plugin = nativeBlocker();
-    if (!plugin) return;
-    try {
-      await plugin.requestPermission({ type: key });
-    } catch {
-      // ignore — refresh below will just show it as still not granted
-    }
-    setTimeout(refresh, 600); // granted in a system screen outside the app, so re-check on return
-  }
-
-  return (
-    <div className="max-w-xl space-y-6">
-      <div className="flex items-center gap-3">
-        <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] flex items-center justify-center glow-accent-30 shrink-0">
-          <Lock size={19} className="text-white" />
-        </div>
-        <div>
-          <h1 className="text-xl font-semibold text-[var(--text-primary)]">Blocks</h1>
-          <p className="text-xs text-[var(--text-muted)]">One last step — allow these permissions to block apps</p>
-        </div>
-      </div>
-
-      {!isNativeApp() && (
-        <div className="bg-[rgb(var(--accent-rgb)/0.08)] border border-[rgb(var(--accent-rgb)/0.25)] rounded-xl px-4 py-3 text-xs text-[var(--text-secondary-strong)]">
-          App blocking only runs inside the Lytning Focus Android app. You can still set everything up here on the web below — it'll be ready the moment you open the app.
-        </div>
-      )}
-
-      <GlowCard>
-        <div className="space-y-1">
-          {BLOCK_PERMISSIONS.map((p) => (
-            <div key={p.key} className="flex items-center gap-3 py-2.5 border-b border-[var(--border-subtle)] last:border-0">
-              <div className="h-9 w-9 rounded-lg bg-[rgb(var(--accent-rgb)/0.15)] flex items-center justify-center shrink-0">
-                <p.icon size={16} className="text-[var(--accent-text)]" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-[var(--text-primary)]">{p.label}</p>
-                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{p.description}</p>
-              </div>
-              {status[p.key] ? (
-                <span className="text-emerald-400 shrink-0"><Check size={18} /></span>
-              ) : (
-                <button
-                  onClick={() => grant(p.key)}
-                  disabled={!isNativeApp()}
-                  className="text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white px-3 py-1.5 rounded-lg transition-colors shrink-0"
-                >
-                  Allow
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      </GlowCard>
-
-      {isNativeApp() && (
-        <button onClick={refresh} disabled={checking} className="w-full text-xs font-medium text-[var(--accent-text)] py-2">
-          {checking ? "Checking..." : "I've allowed these — check again"}
-        </button>
-      )}
-
-      {!isNativeApp() && (
-        <button onClick={() => onAllGranted && onAllGranted()} className="w-full text-xs font-medium text-[var(--accent-text)] py-2">
-          Set up my blocked apps anyway →
-        </button>
-      )}
-    </div>
-  );
-}
-
-function AddBlockedAppModal({ onClose, onAdd, existingPackages }) {
-  const [installedApps, setInstalledApps] = useState(null); // null = not loaded
-  const [search, setSearch] = useState("");
-  const [manualName, setManualName] = useState("");
-
-  useEffect(() => {
-    const plugin = nativeBlocker();
-    if (!plugin) return;
-    plugin.listInstalledApps().then((res) => setInstalledApps(res?.apps || [])).catch(() => setInstalledApps([]));
-  }, []);
-
-  const filtered = (installedApps || []).filter(
-    (a) => !existingPackages.includes(a.packageName) && a.appName.toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div className="fixed inset-0 z-50 bg-[var(--overlay-bg-90)] backdrop-blur flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-[var(--surface-solid)] border border-[var(--card-border)] rounded-t-2xl sm:rounded-2xl w-full sm:max-w-sm max-h-[85vh] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)] shrink-0">
-          <p className="text-sm font-semibold text-[var(--text-primary)]">Add an app to block</p>
-          <button onClick={onClose} className="text-[var(--text-faint)] hover:text-[var(--text-primary)]"><X size={18} /></button>
-        </div>
-
-        {isNativeApp() ? (
-          <>
-            <div className="px-5 pt-3 pb-2 shrink-0">
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search your apps..."
-                className="w-full bg-[var(--surface-2)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
-              />
-            </div>
-            <div className="flex-1 overflow-y-auto px-2 pb-4">
-              {installedApps === null ? (
-                <p className="text-xs text-[var(--text-muted)] text-center py-6">Loading your apps...</p>
-              ) : filtered.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] text-center py-6">No matching apps.</p>
-              ) : (
-                filtered.map((a) => (
-                  <button
-                    key={a.packageName}
-                    onClick={() => { onAdd({ packageName: a.packageName, appName: a.appName }); onClose(); }}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-[var(--surface-2)] text-left transition-colors"
-                  >
-                    {a.icon ? (
-                      <img src={a.icon} alt="" className="h-8 w-8 rounded-lg shrink-0" />
-                    ) : (
-                      <div className="h-8 w-8 rounded-lg bg-[var(--surface-3)] shrink-0" />
-                    )}
-                    <span className="text-sm text-[var(--text-primary)] truncate">{a.appName}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="px-5 py-5 space-y-3">
-            <p className="text-xs text-[var(--text-muted)]">
-              Your installed apps show up here once you're using the Android app. For now, just name the app — you can match it to the real one later on your phone.
-            </p>
-            <input
-              value={manualName}
-              onChange={(e) => setManualName(e.target.value)}
-              placeholder="App name, e.g. Instagram"
-              className="w-full bg-[var(--surface-2)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
-            />
-            <button
-              onClick={() => { if (manualName.trim()) { onAdd({ packageName: null, appName: manualName.trim() }); onClose(); } }}
-              disabled={!manualName.trim()}
-              className="w-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-sm font-medium py-2.5 rounded-xl transition-colors"
-            >
-              Add
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function BlockedAppCard({ app, onUpdate, onRemove }) {
-  const [expanded, setExpanded] = useState(false);
-  const usedMinutes = app.minutesUsedToday || 0;
-  const pct = Math.min(100, Math.round((usedMinutes / Math.max(1, app.dailyLimitMinutes)) * 100));
-
-  return (
-    <GlowCard>
-      <button onClick={() => setExpanded((e) => !e)} className="w-full flex items-center gap-3 text-left">
-        <div className="h-10 w-10 rounded-xl bg-[var(--surface-3)] flex items-center justify-center shrink-0 overflow-hidden">
-          {app.icon ? <img src={app.icon} alt="" className="h-full w-full object-cover" /> : <Smartphone size={16} className="text-[var(--text-muted)]" />}
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <p className="text-sm font-medium text-[var(--text-primary)] truncate">{app.appName}</p>
-            {app.strict && <span className="text-[9px] font-semibold uppercase tracking-wide bg-red-500/20 text-red-400 px-1.5 py-0.5 rounded-full shrink-0">Strict</span>}
-          </div>
-          <div className="mt-1.5 h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
-            <div className={"h-full rounded-full " + (pct >= 100 ? "bg-red-500" : "bg-[var(--accent)]")} style={{ width: pct + "%" }} />
-          </div>
-          <p className="text-[11px] text-[var(--text-muted)] mt-1">{usedMinutes} / {app.dailyLimitMinutes} min today</p>
-        </div>
-        {expanded ? <ChevronUp size={16} className="text-[var(--text-faint)] shrink-0" /> : <ChevronDown size={16} className="text-[var(--text-faint)] shrink-0" />}
-      </button>
-
-      {expanded && (
-        <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-[var(--text-primary)]">Daily time limit</p>
-              <p className="text-[11px] text-[var(--text-muted)]">How long you can use this app per day</p>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <input
-                type="number"
-                min={1}
-                value={app.dailyLimitMinutes}
-                onChange={(e) => onUpdate({ ...app, dailyLimitMinutes: Math.max(1, parseInt(e.target.value) || 1) })}
-                className="w-16 bg-[var(--surface-2)] border border-[var(--border)] rounded-lg px-2 py-1.5 text-sm text-[var(--text-primary)] text-center"
-              />
-              <span className="text-xs text-[var(--text-muted)]">min</span>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-[var(--text-primary)]">Strict mode</p>
-              <p className="text-[11px] text-[var(--text-muted)]">No asking for more time once the limit hits</p>
-            </div>
-            <MiniToggle checked={!!app.strict} onChange={(v) => onUpdate({ ...app, strict: v })} />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-[var(--text-primary)]">Emergencies per day</p>
-              <p className="text-[11px] text-[var(--text-muted)]">Each one gives 5 extra minutes, even in strict mode</p>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <input
-                type="number"
-                min={0}
-                max={10}
-                value={app.emergenciesPerDay}
-                onChange={(e) => onUpdate({ ...app, emergenciesPerDay: Math.max(0, Math.min(10, parseInt(e.target.value) || 0)) })}
-                className="w-16 bg-[var(--surface-2)] border border-[var(--border)] rounded-lg px-2 py-1.5 text-sm text-[var(--text-primary)] text-center"
-              />
-            </div>
-          </div>
-
-          <button onClick={() => onRemove(app)} className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-red-400 hover:text-red-300 py-2">
-            <Trash2 size={13} /> Remove from Blocks
-          </button>
-        </div>
-      )}
-    </GlowCard>
-  );
-}
-
-// Full-screen "limit reached" view. Native brings Lytning Focus to the
-// front and tells us which app triggered this via `blockEvent`.
-function BlockReachedScreen({ app, onRequestMore, onUseEmergency, onStopToday, onDismiss }) {
-  const extensionMinutes = nextExtensionMinutes(app.extensionsUsedToday || 0);
-  const emergenciesLeft = (app.emergenciesPerDay || 0) - (app.emergenciesUsedToday || 0);
-
-  return (
-    <div className="fixed inset-0 z-[500] bg-[var(--bg)] flex flex-col items-center justify-center px-6 text-center">
-      <div className="h-16 w-16 rounded-2xl bg-red-500/15 flex items-center justify-center mb-5">
-        <Lock size={28} className="text-red-400" />
-      </div>
-      <h1 className="text-xl font-semibold text-[var(--text-primary)]">Time's up</h1>
-      <p className="text-sm text-[var(--text-secondary)] mt-2 max-w-xs">
-        Your {app.dailyLimitMinutes}-minute limit for <span className="text-[var(--text-primary)] font-medium">{app.appName}</span> is finished for today.
-      </p>
-
-      <div className="w-full max-w-xs mt-8 space-y-2.5">
-        {!app.strict && (
-          <button
-            onClick={() => onRequestMore(extensionMinutes)}
-            className="w-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm font-semibold py-3 rounded-xl transition-colors"
-          >
-            Give me {extensionMinutes} more minutes
-          </button>
-        )}
-        {emergenciesLeft > 0 && (
-          <button
-            onClick={onUseEmergency}
-            className="w-full bg-[var(--surface-solid)] border border-[var(--border)] hover:border-[rgb(var(--accent-rgb)/0.4)] text-[var(--text-primary)] text-sm font-medium py-3 rounded-xl transition-colors"
-          >
-            Use an emergency (+5 min) · {emergenciesLeft} left
-          </button>
-        )}
-        <button onClick={onStopToday} className="w-full text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] py-2">
-          Stop today's limit for this app
-        </button>
-        <button onClick={onDismiss} className="w-full text-xs font-medium text-[var(--accent-text)] py-2">
-          Back to Lytning Focus
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function BlocksPage({ goTo }) {
-  const { requireAuth, isGuest } = useRequireAuth();
-  const [permissionsReady, setPermissionsReady] = useState(false);
-  const [apps, setApps] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [blockEvent, setBlockEvent] = useState(null); // set when native reports a limit was hit
-
-  useEffect(() => {
-    if (isGuest) { setLoading(false); return; }
-    (async () => {
-      const { data: authData } = await supabase.auth.getUser();
-      const uid = authData?.user?.id;
-      if (!uid) { setLoading(false); return; }
-      const { data } = await supabase.from("focus_blocks").select("*").eq("user_id", uid);
-      setApps(
-        (data || []).map((r) => ({
-          id: r.id,
-          packageName: r.package_name,
-          appName: r.app_name,
-          dailyLimitMinutes: r.daily_limit_minutes,
-          strict: r.strict,
-          emergenciesPerDay: r.emergencies_per_day,
-          emergenciesUsedToday: r.emergencies_used_today,
-          extensionsUsedToday: r.extensions_used_today,
-          minutesUsedToday: r.minutes_used_today,
-        }))
-      );
-      setLoading(false);
-    })();
-  }, [isGuest]);
-
-  useEffect(() => {
-    const plugin = nativeBlocker();
-    if (!plugin?.addListener) return;
-    const sub = plugin.addListener("limitReached", (event) => setBlockEvent(event));
-    return () => sub?.remove?.();
-  }, []);
-
-  async function persist(app) {
-    const { data: authData } = await supabase.auth.getUser();
-    const uid = authData?.user?.id;
-    if (!uid) return;
-    await supabase.from("focus_blocks").upsert({
-      id: app.id,
-      user_id: uid,
-      package_name: app.packageName,
-      app_name: app.appName,
-      daily_limit_minutes: app.dailyLimitMinutes,
-      strict: app.strict,
-      emergencies_per_day: app.emergenciesPerDay,
-    });
-    nativeBlocker()?.setBlockedApps?.({ apps: [...apps.filter((a) => a.id !== app.id), app] }).catch(() => {});
-  }
-
-  function handleAdd({ packageName, appName }) {
-    requireAuth(() => {
-      const draft = { id: crypto.randomUUID(), packageName, appName, dailyLimitMinutes: 30, strict: false, emergenciesPerDay: 1, emergenciesUsedToday: 0, extensionsUsedToday: 0, minutesUsedToday: 0 };
-      setApps((prev) => [...prev, draft]);
-      persist(draft);
-    });
-  }
-
-  function handleUpdate(updated) {
-    setApps((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-    persist(updated);
-  }
-
-  async function handleRemove(app) {
-    setApps((prev) => prev.filter((a) => a.id !== app.id));
-    await supabase.from("focus_blocks").delete().eq("id", app.id);
-    nativeBlocker()?.setBlockedApps?.({ apps: apps.filter((a) => a.id !== app.id) }).catch(() => {});
-  }
-
-  if (blockEvent) {
-    const app = apps.find((a) => a.id === blockEvent.appId) || blockEvent;
-    return (
-      <BlockReachedScreen
-        app={app}
-        onRequestMore={async (minutes) => {
-          const updated = { ...app, dailyLimitMinutes: app.dailyLimitMinutes + minutes, extensionsUsedToday: (app.extensionsUsedToday || 0) + 1 };
-          handleUpdate(updated);
-          await nativeBlocker()?.requestMoreTime?.({ packageName: app.packageName, minutes }).catch(() => {});
-          setBlockEvent(null);
-        }}
-        onUseEmergency={async () => {
-          const updated = { ...app, dailyLimitMinutes: app.dailyLimitMinutes + 5, emergenciesUsedToday: (app.emergenciesUsedToday || 0) + 1 };
-          handleUpdate(updated);
-          await nativeBlocker()?.useEmergency?.({ packageName: app.packageName }).catch(() => {});
-          setBlockEvent(null);
-        }}
-        onStopToday={() => setBlockEvent(null)}
-        onDismiss={() => setBlockEvent(null)}
-      />
-    );
-  }
-
-  if (isGuest) {
-    return (
-      <div className="max-w-xl text-center py-16">
-        <Lock size={28} className="text-[var(--text-faint)] mx-auto mb-3" />
-        <p className="text-sm text-[var(--text-secondary)] mb-4">Sign in to set up app blocking.</p>
-        <button onClick={() => requireAuth(() => {})} className="text-xs font-medium bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white px-4 py-2 rounded-lg transition-colors">
-          Sign in or create an account
-        </button>
-      </div>
-    );
-  }
-
-  if (!permissionsReady) {
-    return <BlocksPermissionGate onAllGranted={() => setPermissionsReady(true)} />;
-  }
-
-  return (
-    <div className="max-w-xl space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] flex items-center justify-center glow-accent-30 shrink-0">
-            <Lock size={19} className="text-white" />
-          </div>
-          <h1 className="text-xl font-semibold text-[var(--text-primary)]">Blocks</h1>
-        </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-1.5 text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white px-3 py-2 rounded-lg transition-colors"
-        >
-          <Plus size={14} /> Add app
-        </button>
-      </div>
-
-      {loading ? (
-        <p className="text-xs text-[var(--text-muted)] text-center py-10">Loading...</p>
-      ) : apps.length === 0 ? (
-        <div className="text-center py-14">
-          <Smartphone size={26} className="text-[var(--text-faint)] mx-auto mb-3" />
-          <p className="text-sm text-[var(--text-secondary)]">No apps blocked yet.</p>
-          <p className="text-xs text-[var(--text-muted)] mt-1">Add the apps that distract you most and set a daily time limit for each.</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {apps.map((app) => (
-            <BlockedAppCard key={app.id} app={app} onUpdate={handleUpdate} onRemove={handleRemove} />
-          ))}
-        </div>
-      )}
-
-      {showAddModal && (
-        <AddBlockedAppModal
-          onClose={() => setShowAddModal(false)}
-          onAdd={handleAdd}
-          existingPackages={apps.map((a) => a.packageName).filter(Boolean)}
-        />
-      )}
-    </div>
-  );
-}
-
-// The Blocks tab only exists in the Android app — on the website, "Premium"
-// stays in the sidebar exactly as it always has. This is decided once per
-// load (isNativeApp() reads window.Capacitor, which is present before the
-// bundle runs in the native build, and simply absent on the web), not
-// something that changes mid-session.
-const NAV = isNativeApp()
-  ? [
-      { key: "dashboard", label: "Dashboard", icon: Home },
-      { key: "focus", label: "Focus", icon: Timer },
-      { key: "tasks", label: "Tasks", icon: CheckSquare },
-      { key: "stats", label: "Statistics", icon: BarChart3 },
-      { key: "growth", label: "Growth", icon: Flame },
-      { key: "events", label: "Events", icon: Calendar, requiredTier: "basic" },
-      { key: "habits", label: "Habit Tracker", icon: Layers, requiredTier: "premium" },
-      { key: "insights", label: "Insights", icon: TrendingUp, requiredTier: "premium" },
-      { key: "groups", label: "Groups", icon: Users },
-      { key: "leaderboard", label: "Leaderboard", icon: Trophy },
-      { key: "achievements", label: "Achievements", icon: Trophy },
-      { key: "profile", label: "Profile", icon: User },
-      { key: "friends", label: "Friends", icon: Users },
-      { key: "blocks", label: "Blocks", icon: Lock },
-      { key: "settings", label: "Settings", icon: SettingsIcon },
-    ]
-  : [
-      { key: "dashboard", label: "Dashboard", icon: Home },
-      { key: "focus", label: "Focus", icon: Timer },
-      { key: "tasks", label: "Tasks", icon: CheckSquare },
-      { key: "stats", label: "Statistics", icon: BarChart3 },
-      { key: "growth", label: "Growth", icon: Flame },
-      { key: "events", label: "Events", icon: Calendar, requiredTier: "basic" },
-      { key: "habits", label: "Habit Tracker", icon: Layers, requiredTier: "premium" },
-      { key: "insights", label: "Insights", icon: TrendingUp, requiredTier: "premium" },
-      { key: "groups", label: "Groups", icon: Users },
-      { key: "leaderboard", label: "Leaderboard", icon: Trophy },
-      { key: "achievements", label: "Achievements", icon: Trophy },
-      { key: "profile", label: "Profile", icon: User },
-      { key: "friends", label: "Friends", icon: Users },
-      { key: "pricing", label: "Premium", icon: Crown },
-      { key: "settings", label: "Settings", icon: SettingsIcon },
-    ];
-
-const MOBILE_NAV_KEYS = isNativeApp()
-  ? ["dashboard", "tasks", "focus", "blocks", "settings"] // Focus sits in the centre
-  : ["dashboard", "tasks", "focus", "pricing", "settings"];
+const MOBILE_NAV_KEYS = ["dashboard", "tasks", "focus", "pricing", "settings"]; // Focus sits in the centre
 
 // Standard cookie-consent banner. "Essential" storage (keeping you signed
 // in) always works regardless of the choice made here — that's not a
@@ -17274,19 +16628,14 @@ function AuthOverlays({ authModalOpen, setAuthModalOpen, authMode, setAuthMode, 
     <>
       {authModalOpen && (
         <div className="fixed inset-0 z-[500] flex items-center justify-center p-4 overflow-y-auto">
-          <div
-            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
-            onClick={isNativeApp() ? undefined : () => setAuthModalOpen(false)}
-          />
+          <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setAuthModalOpen(false)} />
           <div className="relative w-full max-w-md my-8">
-            {!isNativeApp() && (
-              <button
-                onClick={() => setAuthModalOpen(false)}
-                className="absolute -top-8 right-0 z-10 text-sm font-medium text-red-500 hover:text-red-400 transition-colors"
-              >
-                Close
-              </button>
-            )}
+            <button
+              onClick={() => setAuthModalOpen(false)}
+              className="absolute -top-8 right-0 z-10 text-sm font-medium text-red-500 hover:text-red-400 transition-colors"
+            >
+              Close
+            </button>
             <div className="bg-[var(--surface-solid)] border border-[var(--card-border)] rounded-3xl overflow-hidden max-h-[94vh] overflow-y-auto">
               <AuthScreen
                 mode={authMode}
@@ -17467,17 +16816,6 @@ export default function StudyFlowAI() {
   // entry — that's the part that was overcomplicating this before.
   const isPopStateNavRef = useRef(false);
   const hasHistoryBaselineRef = useRef(false);
-
-  // Android has no marketing landing page — there's nowhere else to send a
-  // signed-out person, so skip straight to the login form the moment we
-  // know they're not signed in, instead of showing the "Start Studying"
-  // splash a web visitor would see first.
-  useEffect(() => {
-    if (isNativeApp() && screen === "landing" && !authModalOpen) {
-      setAuthMode("login");
-      setAuthModalOpen(true);
-    }
-  }, [screen, authModalOpen]);
 
   useEffect(() => {
     if (screen === "checking") return; // transient loading state, not a real page
@@ -17939,19 +17277,15 @@ export default function StudyFlowAI() {
   if (screen === "landing") {
     return (
       <>
-        {isNativeApp() ? (
-          <div className="min-h-screen bg-[var(--bg)]" />
-        ) : (
-          <Landing
-            onStart={() => setScreen("app")}
-            user={user}
-            onOpenAuth={(mode) => {
-              setAuthMode(mode);
-              setAuthModalOpen(true);
-            }}
-            onLogout={handleLogout}
-          />
-        )}
+        <Landing
+          onStart={() => setScreen("app")}
+          user={user}
+          onOpenAuth={(mode) => {
+            setAuthMode(mode);
+            setAuthModalOpen(true);
+          }}
+          onLogout={handleLogout}
+        />
         {kickedOutMessage && (
           <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[400] bg-[var(--surface-solid)] border border-amber-500/40 rounded-xl px-4 py-3 shadow-2xl shadow-black/40 flex items-center gap-2 max-w-[90vw]">
             <AlertTriangle size={16} className="text-amber-400 shrink-0" />
@@ -18070,10 +17404,7 @@ export default function StudyFlowAI() {
         </div>
       </aside>
 
-      <div
-        className="md:hidden fixed top-0 inset-x-0 z-20 bg-[var(--overlay-bg-90)] backdrop-blur border-b border-[var(--border-subtle)] flex items-center justify-between px-4 py-2"
-        style={isNativeApp() ? { paddingTop: "calc(0.5rem + env(safe-area-inset-top))" } : undefined}
-      >
+      <div className="md:hidden fixed top-0 inset-x-0 z-20 bg-[var(--overlay-bg-90)] backdrop-blur border-b border-[var(--border-subtle)] flex items-center justify-between px-4 py-2">
         <Logo size={24} />
         <button onClick={() => setMobileMenuOpen(true)} className="text-[var(--text-secondary-strong)]">
           <Menu size={22} />
@@ -18081,10 +17412,7 @@ export default function StudyFlowAI() {
       </div>
 
       {mobileMenuOpen && (
-        <div
-          className="md:hidden fixed inset-0 z-30 bg-[var(--overlay-bg-95)] backdrop-blur p-5 overflow-y-auto"
-          style={isNativeApp() ? { paddingTop: "calc(1.25rem + env(safe-area-inset-top))" } : undefined}
-        >
+        <div className="md:hidden fixed inset-0 z-30 bg-[var(--overlay-bg-95)] backdrop-blur p-5 overflow-y-auto">
           <div className="flex items-center justify-between mb-6">
             <Logo size={26} />
             <button onClick={() => setMobileMenuOpen(false)} className="text-[var(--text-secondary-strong)]">
@@ -18124,10 +17452,7 @@ export default function StudyFlowAI() {
 
       <AchievementWatcher refreshKey={statsRefreshKey} goTo={setTab} />
 
-      <main
-        className={"flex-1 min-w-0 px-5 md:px-8 " + (effectiveTab === "focus" ? "pt-[4.5rem]" : "pt-20") + " md:pt-8 pb-24 md:pb-8 " + (effectiveTab === "habits" ? "max-w-7xl" : "max-w-5xl")}
-        style={isNativeApp() ? { paddingTop: `calc(${effectiveTab === "focus" ? "4.5rem" : "5rem"} + env(safe-area-inset-top))` } : undefined}
-      >
+      <main className={"flex-1 min-w-0 px-5 md:px-8 " + (effectiveTab === "focus" ? "pt-[4.5rem]" : "pt-20") + " md:pt-8 pb-24 md:pb-8 " + (effectiveTab === "habits" ? "max-w-7xl" : "max-w-5xl")}>
         {effectiveTab === "dashboard" && (
           <Dashboard
             user={user}
@@ -18184,7 +17509,6 @@ export default function StudyFlowAI() {
             }}
           />
         )}
-        {effectiveTab === "blocks" && <BlocksPage goTo={setTab} />}
         {effectiveTab === "settings" && (
           <Settings
             user={user}
@@ -18249,7 +17573,7 @@ export default function StudyFlowAI() {
         setConfirmingLogout={setConfirmingLogout}
         performLogout={performLogout}
       />
-      {!isNativeApp() && <CookieConsentBanner />}
+      <CookieConsentBanner />
     </div>
     </AuthGateContext.Provider>
   );

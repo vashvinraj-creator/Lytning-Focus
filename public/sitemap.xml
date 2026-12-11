@@ -2,8 +2,62 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://lytningfocus.com/</loc>
-    <lastmod>2026-10-07</lastmod>
-    <changefreq>weekly</changefreq>
+    <lastmod>2026-12-12</lastmod>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/blog.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/about.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/contact.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/privacy.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/terms.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/refund.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/blog/pomodoro-technique-for-students.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/blog/how-to-build-a-study-habit.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/blog/how-to-stop-procrastinating-while-studying.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/blog/study-timer-vs-stopwatch-vs-pomodoro.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://lytningfocus.com/blog/how-to-plan-your-study-week.html</loc>
+    <lastmod>2026-12-12</lastmod>
+    <priority>0.8</priority>
   </url>
 </urlset>
