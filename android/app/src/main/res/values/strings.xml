@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lytning Focus</string>
+    <string name="title_activity_main">Lytning Focus</string>
+    <string name="package_name">com.lytningfocus.app</string>
+    <string name="custom_url_scheme">com.lytningfocus.app</string>
+</resources>
