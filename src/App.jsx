@@ -1,5 +1,6 @@
 import { supabase } from "./supabaseClient";
 import React, { useState, useEffect, useRef, useCallback, createContext, useContext } from "react";
+import { createPortal } from "react-dom";
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 
@@ -589,7 +590,7 @@ function LevelUpModal({ info, onClose }) {
         <p className="text-2xl font-bold mt-1" style={{ color: to.color }}>
           {to.name}
         </p>
-        <p className="text-xs text-[var(--text-muted)] mt-2">Level {to.level} of {GROWTH_LEVEL_COUNT}</p>
+        <p className="text-xs text-[var(--text-muted)] mt-2">Level {to.level}{to.level <= GROWTH_NORMAL_LEVEL_COUNT ? ` of ${GROWTH_NORMAL_LEVEL_COUNT}` : ""}</p>
         <button
           onClick={onClose}
           className="mt-6 w-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white font-medium py-3 rounded-xl transition-all duration-200 active:scale-[0.98]"
@@ -727,17 +728,39 @@ function PriorityPicker({ value, onChange }) {
 // Generic version of the same themed-dropdown pattern as PriorityPicker,
 // for anywhere a plain list of text options is needed instead of a
 // browser-native <select> (which can't be styled to match the theme).
-function ThemedSelect({ value, onChange, options, placeholder = "Select..." }) {
+function ThemedSelect({ value, onChange, options, placeholder = "Select...", disabled = false }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null); // where the list floats (fixed to the screen)
   const containerRef = useRef(null);
+  const listRef = useRef(null);
+
+  // The list is drawn on top of the whole page (portal) so a card below
+  // can never cover or clip it.
+  const place = () => {
+    const r = containerRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const spaceBelow = window.innerHeight - r.bottom;
+    const openUp = spaceBelow < 240 && r.top > spaceBelow;
+    setPos({ left: r.left, width: r.width, top: openUp ? undefined : r.bottom + 8, bottom: openUp ? window.innerHeight - r.top + 8 : undefined });
+  };
 
   useEffect(() => {
+    if (!open) return;
+    place();
     function handleClickOutside(e) {
-      if (containerRef.current && !containerRef.current.contains(e.target)) setOpen(false);
+      if (containerRef.current?.contains(e.target) || listRef.current?.contains(e.target)) return;
+      setOpen(false);
     }
+    const close = (e) => { if (!listRef.current?.contains(e.target)) setOpen(false); };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
 
   const current = options.find((o) => (typeof o === "string" ? o === value : o.value === value));
   const currentLabel = current ? (typeof current === "string" ? current : current.label) : placeholder;
@@ -746,14 +769,19 @@ function ThemedSelect({ value, onChange, options, placeholder = "Select..." }) {
     <div className="relative" ref={containerRef}>
       <button
         type="button"
+        disabled={disabled}
         onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center justify-between gap-2 bg-[var(--input-bg)] border border-[var(--border)] focus:border-[var(--accent)] rounded-xl px-4 py-2.5 text-sm text-[var(--text-primary)] outline-none transition-colors"
+        className="w-full flex items-center justify-between gap-2 bg-[var(--input-bg)] border border-[var(--border)] focus:border-[var(--accent)] rounded-xl px-4 py-2.5 text-sm text-[var(--text-primary)] outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       >
         <span className={value ? "" : "text-[var(--text-faint)]"}>{currentLabel}</span>
         <ChevronDown size={15} className={"text-[var(--text-muted)] shrink-0 transition-transform duration-200 " + (open ? "rotate-180" : "")} />
       </button>
-      {open && (
-        <div className="absolute z-50 w-full top-full mt-2 bg-[var(--surface-solid)] border border-[var(--card-border)] rounded-xl shadow-xl shadow-black/40 overflow-hidden">
+      {open && pos && createPortal(
+        <div
+          ref={listRef}
+          style={{ position: "fixed", left: pos.left, width: pos.width, top: pos.top, bottom: pos.bottom, zIndex: 1000 }}
+          className="bg-[var(--surface-solid)] border border-[var(--card-border)] rounded-xl shadow-xl shadow-black/40 overflow-hidden"
+        >
           <div className="max-h-56 overflow-y-auto overscroll-contain">
             {options.map((o) => {
               const optValue = typeof o === "string" ? o : o.value;
@@ -776,7 +804,8 @@ function ThemedSelect({ value, onChange, options, placeholder = "Select..." }) {
               );
             })}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -827,13 +856,13 @@ function Landing({ onStart, user, onOpenAuth, onLogout }) {
             <>
               <button
                 onClick={() => onOpenAuth("login")}
-                className="hidden sm:block text-sm text-[var(--text-secondary-strong)] hover:text-[var(--text-primary)] transition-colors px-4 py-2"
+                className="hidden sm:block text-sm font-medium text-[var(--text-primary)] hover:text-[var(--text-primary)] transition-colors px-4 py-2"
               >
                 Log in
               </button>
               <button
                 onClick={() => onOpenAuth("signup")}
-                className="hidden sm:block text-sm font-medium text-[var(--text-secondary-strong)] hover:text-[var(--text-primary)] border border-[var(--border)] hover:border-[var(--accent)] transition-colors px-4 py-2 rounded-lg"
+                className="hidden sm:block text-sm font-medium text-white bg-[var(--accent)] hover:bg-[var(--accent-hover)] glow-accent-40 transition-colors px-5 py-2 rounded-lg"
               >
                 Sign up
               </button>
@@ -1934,7 +1963,7 @@ function ErrorToast({ message }) {
   return (
     <div
       className={
-        "fixed z-[200] bottom-24 md:bottom-8 left-1/2 md:left-[calc(50%+7.5rem)] lg:left-[calc(50%+8rem)] -translate-x-1/2 flex items-center gap-2 text-sm text-red-400 bg-[var(--surface-solid)] border border-red-500/30 rounded-xl px-4 py-2.5 shadow-xl shadow-black/30 transition-all duration-300 w-max max-w-[calc(100vw-2rem)] md:max-w-xl " +
+        "pointer-events-none fixed z-[200] bottom-24 md:bottom-8 left-1/2 md:left-[calc(50%+7.5rem)] lg:left-[calc(50%+8rem)] -translate-x-1/2 flex items-center gap-2 text-sm text-red-400 bg-[var(--surface-solid)] border border-red-500/30 rounded-xl px-4 py-2.5 shadow-xl shadow-black/30 transition-all duration-300 w-max max-w-[calc(100vw-2rem)] md:max-w-xl " +
         (visible && !leaving ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2")
       }
     >
@@ -1968,7 +1997,7 @@ function SavedToast({ message }) {
   return (
     <div
       className={
-        "fixed z-[200] bottom-24 md:bottom-8 left-1/2 md:left-[calc(50%+7.5rem)] lg:left-[calc(50%+8rem)] -translate-x-1/2 flex items-center gap-2 text-sm text-emerald-400 bg-[var(--surface-solid)] border border-emerald-500/30 rounded-xl px-4 py-2.5 shadow-xl shadow-black/30 transition-all duration-300 w-max max-w-[calc(100vw-2rem)] md:max-w-xl " +
+        "pointer-events-none fixed z-[200] bottom-24 md:bottom-8 left-1/2 md:left-[calc(50%+7.5rem)] lg:left-[calc(50%+8rem)] -translate-x-1/2 flex items-center gap-2 text-sm text-emerald-400 bg-[var(--surface-solid)] border border-emerald-500/30 rounded-xl px-4 py-2.5 shadow-xl shadow-black/30 transition-all duration-300 w-max max-w-[calc(100vw-2rem)] md:max-w-xl " +
         (visible && !leaving ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2")
       }
     >
@@ -2138,6 +2167,10 @@ function Focus({ onSessionSaved, isActive }) {
     }
 
     const mins = Math.round(focusedSeconds / 60);
+    onSessionSaved && onSessionSaved(focusedSeconds);
+    // The row is saved — hand control back right away. The XP message below is
+    // only cosmetic, so it is worked out in the background (no waiting).
+    (async () => {
     // Show what this session ACTUALLY earned, not a flat uncapped number —
     // if today's focus cap was already partly or fully used up, only the
     // remaining headroom counts. Query today's real total (this session is
@@ -2162,7 +2195,7 @@ function Focus({ onSessionSaved, isActive }) {
         : `Session saved — ${mins} minute${mins !== 1 ? "s" : ""} focused. Daily focus XP cap already reached.`
     );
     setSaveMessageKey((k) => k + 1);
-    onSessionSaved && onSessionSaved(focusedSeconds);
+    })();
     return true;
   }
 
@@ -2312,6 +2345,7 @@ function StopwatchMode({ onSave, onRunningChange }) {
   const [seconds, setSeconds] = useState(0); // recomputed display value
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [savedSecs, setSavedSecs] = useState(0);
   const restoredRef = useRef(false);
 
   // Two different storages doing two different jobs:
@@ -2486,12 +2520,19 @@ function StopwatchMode({ onSave, onRunningChange }) {
   const save = async () => {
     setRunning(false);
     setSaving(true);
+    const savedNow = seconds;
     const ok = await onSave("stopwatch", seconds, seconds, sessionStartedAt || new Date().toISOString());
     setSaving(false);
     if (ok) {
       playCompletionSound();
+      setSavedSecs(savedNow);
+      // Clear straight away so a new session can start (and be saved) instantly
+      setRunning(false);
+      setAccumulatedSeconds(0);
+      setSegmentStartedAt(null);
+      setSessionStartedAt(null);
       setJustSaved(true);
-      setTimeout(() => clearForNewSession(), 400); // brief confirmation, then ready for a new session
+      setTimeout(() => setJustSaved(false), 1500);
     }
   };
 
@@ -2552,12 +2593,12 @@ function StopwatchMode({ onSave, onRunningChange }) {
           {running ? <Pause size={24} /> : <Play size={24} className="ml-1" />}
         </button>
       </div>
-      {justSaved ? (
+      {justSaved && seconds === 0 ? (
         <div className="mt-6 flex items-center gap-2 text-emerald-400 text-sm font-medium">
           <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/15">
             <Check size={13} />
           </span>
-          Saved! {formatDuration(seconds)} added
+          Saved! {formatDuration(savedSecs)} added
         </div>
       ) : (
         seconds > 0 && <SaveButton onClick={save} saving={saving} />
@@ -3974,6 +4015,7 @@ function Tasks({ goTo }) {
   const [sortDelay, setSortDelay] = useState({}); // id -> effective done value to use for sorting only
   const [editingTaskId, setEditingTaskId] = useState(null); // null = creating a new task, otherwise editing this id
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const scrollMaxRef = useRef(0);
   const [taskNameError, setTaskNameError] = useState("");
   const [xpToastMessage, setXpToastMessage] = useState("");
   const [xpToastKey, setXpToastKey] = useState(0);
@@ -4023,7 +4065,8 @@ function Tasks({ goTo }) {
         setShowScrollTop(false);
         return;
       }
-      setShowScrollTop(window.scrollY > 100);
+      scrollMaxRef.current = Math.max(scrollMaxRef.current, document.documentElement.scrollHeight);
+      setShowScrollTop(window.scrollY > scrollMaxRef.current / 3);
     }
     window.addEventListener("scroll", handleScroll, { passive: true });
     handleScroll();
@@ -4600,6 +4643,48 @@ function FadeMessage({ trigger, text }) {
   );
 }
 
+function ScrollTopButton({ getExtraHeight }) {
+  const [show, setShow] = useState(false);
+  const getExtraRef = useRef(getExtraHeight);
+  getExtraRef.current = getExtraHeight;
+  useEffect(() => {
+    // Threshold = one third of the page's FULL length — including any hidden
+    // part of a "Show all" list as if it were already open.
+    let maxH = 0;
+    const onScroll = () => {
+      const extra = getExtraRef.current ? getExtraRef.current() : 0;
+      maxH = Math.max(maxH, document.documentElement.scrollHeight + extra);
+      setShow(window.scrollY > maxH / 3);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+  const toTop = () => {
+    const startY = window.scrollY;
+    const t0 = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / 400);
+      window.scrollTo(0, startY * (1 - (1 - Math.pow(1 - p, 3))));
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  return (
+    <button
+      onClick={toTop}
+      aria-hidden={!show}
+      title="Back to top"
+      className={
+        "fixed z-40 bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 h-11 w-20 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] glow-accent-50 flex items-center justify-center transition-all duration-300 active:scale-90 " +
+        (show ? "opacity-100 pointer-events-auto translate-y-0" : "opacity-0 pointer-events-none translate-y-3")
+      }
+    >
+      <ChevronUp size={20} className="text-white" />
+    </button>
+  );
+}
+
 function Statistics({ refreshKey }) {
   const [sessions, setSessions] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -4649,7 +4734,19 @@ function Statistics({ refreshKey }) {
   // many sessions actually exist within their full/unlimited stats window).
   const RECENT_SESSIONS_LIMIT = { free: 5, basic: 10 }; // undefined for premium = show all
   const recentLimit = RECENT_SESSIONS_LIMIT[myTier];
-  const recent = recentLimit ? sessions.slice(0, recentLimit) : sessions;
+  const allowedRecent = recentLimit ? sessions.slice(0, recentLimit) : sessions;
+  // Show a short preview first; "Show all" reveals everything the plan allows.
+  const RECENT_PREVIEW = 5;
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const recent = showAllRecent ? allowedRecent : allowedRecent.slice(0, RECENT_PREVIEW);
+  const recentListRef = useRef(null);
+  // Height the hidden rows would add if "Show all" were pressed
+  const getHiddenRecentHeight = () => {
+    const hidden = allowedRecent.length - recent.length;
+    const list = recentListRef.current;
+    if (hidden <= 0 || !list || recent.length === 0) return 0;
+    return (list.scrollHeight / recent.length) * hidden;
+  };
 
   // Free/Basic can only look back a limited number of weeks — Premium is
   // unrestricted (still capped by however far real data actually goes back).
@@ -4750,7 +4847,7 @@ function Statistics({ refreshKey }) {
         {!loading && recent.length === 0 && (
           <p className="text-[var(--text-muted)] text-sm">No saved sessions yet — finish a timer and hit Save Session to see it here.</p>
         )}
-        <div className="space-y-2">
+        <div className="space-y-2" ref={recentListRef}>
           {recent.map((s) => (
             <div key={s.id} className="flex items-center justify-between text-sm border-b border-[var(--border)] last:border-0 pb-2 last:pb-0">
               <span className="text-[var(--text-primary)]">
@@ -4760,7 +4857,18 @@ function Statistics({ refreshKey }) {
             </div>
           ))}
         </div>
+        {allowedRecent.length > RECENT_PREVIEW && (
+          <div className="flex justify-center mt-4">
+            <button
+              onClick={() => setShowAllRecent((v) => !v)}
+              className="text-sm text-[var(--accent-text)] hover:text-[var(--text-primary)] border border-[var(--border)] hover:border-[var(--accent)] rounded-xl px-5 py-2 transition-colors"
+            >
+              {showAllRecent ? "Show less" : `Show all (${allowedRecent.length})`}
+            </button>
+          </div>
+        )}
       </GlowCard>
+      <ScrollTopButton getExtraHeight={getHiddenRecentHeight} />
     </div>
   );
 }
@@ -9008,6 +9116,7 @@ function Profile({ refreshKey, onProfileReady, goToAccountSettings }) {
       return;
     }
     setProfile((p) => (p ? { ...p, avatar_url: src } : p));
+    window.dispatchEvent(new CustomEvent("lf-avatar-changed", { detail: src }));
   };
 
   const uploadCustomAvatar = async (blob) => {
@@ -9035,6 +9144,7 @@ function Profile({ refreshKey, onProfileReady, goToAccountSettings }) {
       return;
     }
     setProfile((p) => (p ? { ...p, avatar_url: freshUrl } : p));
+    window.dispatchEvent(new CustomEvent("lf-avatar-changed", { detail: freshUrl }));
   };
 
   useEffect(() => {
@@ -11512,6 +11622,7 @@ function Growth({ refreshKey, goTo }) {
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const scrollMaxRef = useRef(0);
   const [cappedFocusXP, setCappedFocusXP] = useState(0);
 
   useEffect(() => {
@@ -11525,7 +11636,8 @@ function Growth({ refreshKey, goTo }) {
         setShowScrollTop(false);
         return;
       }
-      setShowScrollTop(window.scrollY > 100);
+      scrollMaxRef.current = Math.max(scrollMaxRef.current, document.documentElement.scrollHeight);
+      setShowScrollTop(window.scrollY > scrollMaxRef.current / 3);
     }
     window.addEventListener("scroll", handleScroll, { passive: true });
     handleScroll();
@@ -11735,7 +11847,7 @@ function Growth({ refreshKey, goTo }) {
         </div>
 
         <div className="text-center mt-2">
-          <p className="text-xs uppercase tracking-widest text-[var(--text-muted)]">Level {displayed.level} / {GROWTH_LEVEL_COUNT}</p>
+          <p className="text-xs uppercase tracking-widest text-[var(--text-muted)]">Level {displayed.level}{displayed.level <= GROWTH_NORMAL_LEVEL_COUNT ? ` / ${GROWTH_NORMAL_LEVEL_COUNT}` : ""}</p>
           <LevelNameEffect level={displayed.level} name={displayed.name} color={displayed.color} />
           {!isPreviewingCurrent && (
             <button onClick={() => setPreviewLevel(null)} className="block mx-auto text-xs text-[var(--accent-text)] hover:text-[var(--accent-text)] mt-2">
@@ -12402,9 +12514,11 @@ function Pricing({ goToLegal }) {
         </p>
         <p className="text-xs text-[var(--text-faint)] mt-1.5">
           By upgrading, you agree to our{" "}
-          <button onClick={() => goToLegal && goToLegal()} className="text-[var(--accent-text)] hover:underline font-medium">
-            Privacy, Terms & Refund Policy
-          </button>
+          <a href="/privacy.html" target="_blank" rel="noopener noreferrer" className="text-[var(--accent-text)] hover:underline font-medium">Privacy</a>
+          ,{" "}
+          <a href="/terms.html" target="_blank" rel="noopener noreferrer" className="text-[var(--accent-text)] hover:underline font-medium">Terms</a>
+          {" "}&{" "}
+          <a href="/refund.html" target="_blank" rel="noopener noreferrer" className="text-[var(--accent-text)] hover:underline font-medium">Refund Policy</a>
           .
         </p>
         {currency === "INR" && (
@@ -16160,7 +16274,7 @@ function ChargeStorePage({ onBack }) {
   );
 }
 
-function Settings({ user, onLogout, theme, onSelectTheme, soundEnabled, onToggleSound, selectedSound, onSelectSound, themeSoundError, initialView, goTo }) {
+function Settings({ user, onLogout, theme, onSelectTheme, soundEnabled, onToggleSound, selectedSound, onSelectSound, themeSoundError, initialView, goTo, avatarUrl }) {
   const { requireAuth } = useRequireAuth();
   const [showAppearance, setShowAppearance] = useState(initialView === "appearance");
   const [showSound, setShowSound] = useState(initialView === "sound");
@@ -16255,9 +16369,13 @@ function Settings({ user, onLogout, theme, onSelectTheme, soundEnabled, onToggle
         ) : (
         <>
         <div className="flex items-center gap-3 mb-4">
-          <div className="h-12 w-12 rounded-full bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] flex items-center justify-center text-[var(--text-primary)] font-medium">
-            {user.name[0]?.toUpperCase()}
-          </div>
+          {avatarUrl ? (
+            <img src={avatarUrl} alt="" className="h-12 w-12 rounded-full object-cover" />
+          ) : (
+            <div className="h-12 w-12 rounded-full bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] flex items-center justify-center text-[var(--text-primary)] font-medium">
+              {user.name[0]?.toUpperCase()}
+            </div>
+          )}
           <div>
             <p className="text-[var(--text-primary)] text-sm">{user.name}</p>
             <p className="text-[var(--text-muted)] text-xs">{user.email}</p>
@@ -16407,19 +16525,6 @@ function Settings({ user, onLogout, theme, onSelectTheme, soundEnabled, onToggle
           <div className="flex-1 min-w-0">
             <p className="text-sm text-[var(--text-primary)]">{activeSoundInfo.name}</p>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">{SOUND_OPTIONS.length} sounds available — tap to change</p>
-          </div>
-          <ChevronRight size={16} className="text-[var(--text-faint)] group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-all shrink-0" />
-        </button>
-      </GlowCard>
-
-      <GlowCard>
-        <button onClick={() => setShowLegal(true)} className="w-full flex items-center gap-3 text-left group">
-          <div className="h-9 w-9 rounded-xl bg-[var(--surface-2)] flex items-center justify-center shrink-0">
-            <FileText size={16} className="text-[var(--text-secondary-strong)]" />
-          </div>
-          <div className="flex-1">
-            <p className="text-sm font-medium text-[var(--text-primary)]">Privacy, Terms & Refund Policy</p>
-            <p className="text-xs text-[var(--text-muted)] mt-0.5">Billing, cancellation, and refund details</p>
           </div>
           <ChevronRight size={16} className="text-[var(--text-faint)] group-hover:text-[var(--accent-text)] group-hover:translate-x-0.5 transition-all shrink-0" />
         </button>
@@ -16805,8 +16910,74 @@ export default function StudyFlowAI() {
   const [authMode, setAuthMode] = useState("login");
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [user, setUser] = useState(null);
+  const [myAvatarUrl, setMyAvatarUrl] = useState(null); // profile picture shown in the sidebar and Settings
   const [myGlobalTier, setMyGlobalTier] = useState(null); // used for the sidebar's Pro-exclusive badges
   const [tab, setTab] = useState("dashboard");
+  // If a newer version of the site was uploaded while this tab stayed open,
+  // pick it up whenever the landing page shows (e.g. right after logging out).
+  useEffect(() => {
+    if (screen !== "landing") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const loaded = document.querySelector('script[type="module"][src*="/assets/index-"]')?.getAttribute("src");
+        if (!loaded) return;
+        const res = await fetch("/index.html?v=" + Date.now(), { cache: "no-store" });
+        const text = await res.text();
+        const latest = text.match(/\/assets\/index-[\w-]+\.js/)?.[0];
+        if (cancelled || !latest || loaded.endsWith(latest)) return;
+        const last = Number(sessionStorage.getItem("lf-version-reload") || 0);
+        if (Date.now() - last < 15000) return; // never loop
+        sessionStorage.setItem("lf-version-reload", String(Date.now()));
+        window.location.reload();
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+  }, [screen]);
+
+  // The Profile page announces a new picture so the sidebar and Settings update at once.
+  useEffect(() => {
+    const onAvatar = (e) => setMyAvatarUrl(e.detail || null);
+    window.addEventListener("lf-avatar-changed", onAvatar);
+    return () => window.removeEventListener("lf-avatar-changed", onAvatar);
+  }, []);
+
+  // Every time the person switches tab or enters/leaves the app, start at the top
+  useEffect(() => {
+    const toTop = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    };
+    toTop();
+    // Pages that load data and change height right after opening (Growth,
+    // Settings...) can shift the scroll position. So for up to 1.5s — or until
+    // the person scrolls/touches/types — any drift away from the top is undone.
+    let pinned = true;
+    const release = () => { pinned = false; };
+    const onScroll = () => { if (pinned && window.scrollY > 0) toTop(); };
+    // Trackpad/phone momentum keeps "wheel"/scroll events coming for a moment
+    // after a tab switch, so wheel only counts as the person scrolling again
+    // once the first half second has passed.
+    const t0 = performance.now();
+    const onWheel = () => { if (performance.now() - t0 > 500) release(); };
+    const events = ["touchstart", "keydown", "mousedown"];
+    events.forEach((e) => window.addEventListener(e, release, { passive: true, once: true }));
+    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    const raf = requestAnimationFrame(toTop);
+    const t1 = setTimeout(toTop, 120);
+    const t2 = setTimeout(toTop, 400);
+    const t3 = setTimeout(release, 1500);
+    return () => {
+      pinned = false;
+      cancelAnimationFrame(raf);
+      clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
+      window.removeEventListener("scroll", onScroll);
+      events.forEach((e) => window.removeEventListener(e, release));
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, [tab, screen]);
   // Only THREE levels matter for Back, not every tab switch inside the app:
   //   - on "auth" → Back just closes it, landing back on "app"
   //   - on "app" (any tab) → Back goes to "landing" (the Start Studying page)
@@ -16944,8 +17115,9 @@ export default function StudyFlowAI() {
       const { data: { session: authSession } } = await supabase.auth.getSession();
       const authUser = authSession?.user;
       if (!authUser) return;
-      const { data: profileRow } = await supabase.from("profiles").select("premium_tier").eq("user_id", authUser.id).maybeSingle();
+      const { data: profileRow } = await supabase.from("profiles").select("premium_tier, avatar_url").eq("user_id", authUser.id).maybeSingle();
       setMyGlobalTier(profileRow?.premium_tier || "free");
+      setMyAvatarUrl(profileRow?.avatar_url || null);
     })();
   }, [statsRefreshKey, user]);
   // Tracks lifetime focused seconds so we can detect a Growth level-up the moment
@@ -17178,11 +17350,13 @@ export default function StudyFlowAI() {
       });
       setScreen("app");
       claimSession();
-      const { data: profileRow } = await supabase.from("profiles").select("premium_tier").eq("user_id", sessionUser.id).maybeSingle();
+      const { data: profileRow } = await supabase.from("profiles").select("premium_tier, avatar_url").eq("user_id", sessionUser.id).maybeSingle();
       setMyGlobalTier(profileRow?.premium_tier || "free");
+      setMyAvatarUrl(profileRow?.avatar_url || null);
     } else {
       setUser(null);
       setMyGlobalTier(null);
+      setMyAvatarUrl(null);
       setScreen("landing");
     }
   }
@@ -17388,9 +17562,13 @@ export default function StudyFlowAI() {
                 }}
                 className="w-full flex items-center gap-2.5 px-2 py-1.5 mb-1 rounded-lg border border-transparent hover:border-[var(--border)] hover:bg-white/10 transition-colors text-left cursor-pointer"
               >
-                <div className="h-7 w-7 rounded-full bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] flex items-center justify-center text-[var(--text-primary)] text-xs font-medium shrink-0">
-                  {user.name[0]?.toUpperCase()}
-                </div>
+                {myAvatarUrl ? (
+                  <img src={myAvatarUrl} alt="" className="h-7 w-7 rounded-full object-cover shrink-0" />
+                ) : (
+                  <div className="h-7 w-7 rounded-full bg-gradient-to-br from-[var(--accent)] to-[var(--accent-hover)] flex items-center justify-center text-[var(--text-primary)] text-xs font-medium shrink-0">
+                    {user.name[0]?.toUpperCase()}
+                  </div>
+                )}
                 <div className="min-w-0">
                   <p className="text-xs text-[var(--text-primary)] truncate leading-tight">{user.name}</p>
                   <p className="text-[11px] text-[var(--text-muted)] truncate leading-tight">{user.email}</p>
@@ -17521,6 +17699,7 @@ export default function StudyFlowAI() {
             onSelectSound={selectSound}
             themeSoundError={themeSoundError}
             initialView={settingsInitialView}
+            avatarUrl={myAvatarUrl}
             goTo={setTab}
           />
         )}
